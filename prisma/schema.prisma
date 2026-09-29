@@ -1,0 +1,827 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum RoleType {
+  INSTANCE_ADMIN
+  CHANNEL_MANAGER
+  CATALOG_MANAGER
+  ORDER_MANAGER
+  CUSTOMER_SUPPORT
+  CUSTOMER
+  APP
+}
+
+enum ShippingMethodType {
+  PRICE
+  WEIGHT
+}
+
+enum StockMovementType {
+  RESERVE
+  RELEASE
+  ALLOCATE
+  ADJUST
+  FULFILL
+}
+
+enum CheckoutStatus {
+  OPEN
+  COMPLETED
+  EXPIRED
+}
+
+enum OrderStatus {
+  UNCONFIRMED
+  UNFULFILLED
+  PARTIALLY_FULFILLED
+  FULFILLED
+  CANCELED
+  PARTIALLY_RETURNED
+  RETURNED
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  PARTIALLY_REFUNDED
+  REFUNDED
+  VOIDED
+  FAILED
+}
+
+enum PaymentTransactionKind {
+  AUTHORIZE
+  CAPTURE
+  REFUND
+  VOID
+  EVENT
+}
+
+enum PromotionType {
+  CATALOG
+  ORDER
+}
+
+enum DiscountValueType {
+  PERCENTAGE
+  FIXED
+}
+
+enum FulfillmentStatus {
+  OPEN
+  FULFILLED
+  CANCELED
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+model User {
+  id              String          @id @default(cuid())
+  email           String          @unique
+  passwordHash    String
+  name            String
+  role            RoleType
+  channelAccess   String          @default("[]")
+  isActive        Boolean         @default(true)
+  metadata        String          @default("{}")
+  privateMetadata String          @default("{}")
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  customerProfile Customer?
+  auditLogs       AuditLog[]      @relation("UserAuditLogs")
+  stockMovements  StockMovement[]
+}
+
+model Customer {
+  id               String     @id @default(cuid())
+  email            String     @unique
+  firstName        String
+  lastName         String
+  tags             String     @default("[]")
+  notes            String?
+  marketingConsent Boolean    @default(false)
+  metadata         String     @default("{}")
+  privateMetadata  String     @default("{}")
+  userId           String?    @unique
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  user             User?      @relation(fields: [userId], references: [id])
+  addresses        Address[]
+  checkouts        Checkout[]
+  orders           Order[]
+}
+
+model Address {
+  id                String     @id @default(cuid())
+  firstName         String
+  lastName          String
+  companyName       String?
+  street1           String
+  street2           String?
+  city              String
+  countryArea       String?
+  postalCode        String
+  countryCode       String
+  phone             String?
+  customerId        String?
+  metadata          String     @default("{}")
+  privateMetadata   String     @default("{}")
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  customer          Customer?  @relation(fields: [customerId], references: [id])
+  shippingCheckouts Checkout[] @relation("CheckoutShippingAddress")
+  billingCheckouts  Checkout[] @relation("CheckoutBillingAddress")
+}
+
+model Channel {
+  id                 String                  @id @default(cuid())
+  slug               String                  @unique
+  name               String
+  currencyCode       String
+  defaultCountryCode String
+  isActive           Boolean                 @default(true)
+  metadata           String                  @default("{}")
+  privateMetadata    String                  @default("{}")
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  productListings    ProductChannelListing[]
+  variantListings    VariantChannelListing[]
+  warehouseLinks     ChannelWarehouse[]
+  shippingZoneLinks  ChannelShippingZone[]
+  checkouts          Checkout[]
+  orders             Order[]
+  promotions         Promotion[]
+  vouchers           Voucher[]
+  apps               App[]
+  auditLogs          AuditLog[]
+}
+
+model Warehouse {
+  id                String             @id @default(cuid())
+  slug              String             @unique
+  name              String
+  companyName       String?
+  street1           String
+  street2           String?
+  city              String
+  countryArea       String?
+  postalCode        String
+  countryCode       String
+  isClickAndCollect Boolean            @default(false)
+  metadata          String             @default("{}")
+  privateMetadata   String             @default("{}")
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  stocks            Stock[]
+  channelLinks      ChannelWarehouse[]
+  fulfillments      Fulfillment[]
+}
+
+model ChannelWarehouse {
+  id          String    @id @default(cuid())
+  channelId   String
+  warehouseId String
+  channel     Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([channelId, warehouseId])
+}
+
+model ShippingZone {
+  id              String                @id @default(cuid())
+  name            String
+  countries       String                @default("[]")
+  metadata        String                @default("{}")
+  privateMetadata String                @default("{}")
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  methods         ShippingMethod[]
+  channelLinks    ChannelShippingZone[]
+}
+
+model ChannelShippingZone {
+  id             String       @id @default(cuid())
+  channelId      String
+  shippingZoneId String
+  channel        Channel      @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  shippingZone   ShippingZone @relation(fields: [shippingZoneId], references: [id], onDelete: Cascade)
+
+  @@unique([channelId, shippingZoneId])
+}
+
+model ShippingMethod {
+  id                String             @id @default(cuid())
+  shippingZoneId    String
+  name              String
+  type              ShippingMethodType
+  minSubtotalAmount Int?
+  maxSubtotalAmount Int?
+  minWeightGrams    Int?
+  maxWeightGrams    Int?
+  rateAmount        Int
+  metadata          String             @default("{}")
+  privateMetadata   String             @default("{}")
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  shippingZone      ShippingZone       @relation(fields: [shippingZoneId], references: [id], onDelete: Cascade)
+  checkouts         Checkout[]
+}
+
+model TaxClass {
+  id              String    @id @default(cuid())
+  name            String    @unique
+  rateBasisPoints Int
+  metadata        String    @default("{}")
+  privateMetadata String    @default("{}")
+  products        Product[]
+}
+
+model Category {
+  id              String     @id @default(cuid())
+  name            String
+  slug            String     @unique
+  description     String?
+  parentId        String?
+  metadata        String     @default("{}")
+  privateMetadata String     @default("{}")
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  parent          Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children        Category[] @relation("CategoryTree")
+  products        Product[]
+}
+
+model Collection {
+  id              String              @id @default(cuid())
+  name            String
+  slug            String              @unique
+  description     String?
+  metadata        String              @default("{}")
+  privateMetadata String              @default("{}")
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  productLinks    ProductCollection[]
+}
+
+model ProductCollection {
+  id           String     @id @default(cuid())
+  productId    String
+  collectionId String
+  product      Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, collectionId])
+}
+
+model ProductType {
+  id              String      @id @default(cuid())
+  name            String
+  slug            String      @unique
+  hasVariants     Boolean     @default(true)
+  isDigital       Boolean     @default(false)
+  metadata        String      @default("{}")
+  privateMetadata String      @default("{}")
+  products        Product[]
+  attributes      Attribute[]
+}
+
+model Attribute {
+  id              String           @id @default(cuid())
+  name            String
+  slug            String           @unique
+  inputType       String
+  productTypeId   String?
+  metadata        String           @default("{}")
+  privateMetadata String           @default("{}")
+  productType     ProductType?     @relation(fields: [productTypeId], references: [id])
+  values          AttributeValue[]
+}
+
+model AttributeValue {
+  id              String                  @id @default(cuid())
+  attributeId     String
+  name            String
+  slug            String
+  metadata        String                  @default("{}")
+  privateMetadata String                  @default("{}")
+  attribute       Attribute               @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  productLinks    ProductAttributeValue[]
+  variantLinks    VariantAttributeValue[]
+
+  @@unique([attributeId, slug])
+}
+
+model Product {
+  id              String                  @id @default(cuid())
+  name            String
+  slug            String                  @unique
+  description     String?
+  seoTitle        String?
+  seoDescription  String?
+  productTypeId   String
+  categoryId      String?
+  taxClassId      String?
+  weightGrams     Int?
+  widthMm         Int?
+  heightMm        Int?
+  lengthMm        Int?
+  isDigital       Boolean                 @default(false)
+  metadata        String                  @default("{}")
+  privateMetadata String                  @default("{}")
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+  productType     ProductType             @relation(fields: [productTypeId], references: [id])
+  category        Category?               @relation(fields: [categoryId], references: [id])
+  taxClass        TaxClass?               @relation(fields: [taxClassId], references: [id])
+  variants        ProductVariant[]
+  media           MediaAsset[]
+  channelListings ProductChannelListing[]
+  collectionLinks ProductCollection[]
+  attributeLinks  ProductAttributeValue[]
+  orderLines      OrderLine[]
+}
+
+model ProductAttributeValue {
+  id               String         @id @default(cuid())
+  productId        String
+  attributeValueId String
+  product          Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  attributeValue   AttributeValue @relation(fields: [attributeValueId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, attributeValueId])
+}
+
+model ProductVariant {
+  id               String                  @id @default(cuid())
+  productId        String
+  sku              String                  @unique
+  name             String
+  requiresShipping Boolean                 @default(true)
+  trackInventory   Boolean                 @default(true)
+  weightGrams      Int?
+  metadata         String                  @default("{}")
+  privateMetadata  String                  @default("{}")
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  product          Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  stocks           Stock[]
+  channelListings  VariantChannelListing[]
+  checkoutLines    CheckoutLine[]
+  orderLines       OrderLine[]
+  attributeLinks   VariantAttributeValue[]
+}
+
+model VariantAttributeValue {
+  id               String         @id @default(cuid())
+  variantId        String
+  attributeValueId String
+  variant          ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  attributeValue   AttributeValue @relation(fields: [attributeValueId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, attributeValueId])
+}
+
+model ProductChannelListing {
+  id                String    @id @default(cuid())
+  productId         String
+  channelId         String
+  isPublished       Boolean   @default(false)
+  visibleInListings Boolean   @default(false)
+  publishedAt       DateTime?
+  metadata          String    @default("{}")
+  privateMetadata   String    @default("{}")
+  product           Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  channel           Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, channelId])
+}
+
+model VariantChannelListing {
+  id                     String         @id @default(cuid())
+  variantId              String
+  channelId              String
+  currencyCode           String
+  priceAmount            Int
+  compareAtAmount        Int?
+  costPriceAmount        Int?
+  isAvailableForPurchase Boolean        @default(true)
+  availableForPurchaseAt DateTime?
+  metadata               String         @default("{}")
+  privateMetadata        String         @default("{}")
+  variant                ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  channel                Channel        @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, channelId])
+}
+
+model Stock {
+  id              String             @id @default(cuid())
+  variantId       String
+  warehouseId     String
+  quantity        Int                @default(0)
+  allocated       Int                @default(0)
+  reserved        Int                @default(0)
+  metadata        String             @default("{}")
+  privateMetadata String             @default("{}")
+  variant         ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  warehouse       Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  reservations    StockReservation[]
+  movements       StockMovement[]
+
+  @@unique([variantId, warehouseId])
+}
+
+model StockReservation {
+  id         String    @id @default(cuid())
+  stockId    String
+  checkoutId String?
+  orderId    String?
+  quantity   Int
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+  stock      Stock     @relation(fields: [stockId], references: [id], onDelete: Cascade)
+  checkout   Checkout? @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+  order      Order?    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model StockMovement {
+  id            String            @id @default(cuid())
+  stockId       String
+  type          StockMovementType
+  quantityDelta Int
+  note          String?
+  reference     String?
+  createdById   String?
+  createdAt     DateTime          @default(now())
+  stock         Stock             @relation(fields: [stockId], references: [id], onDelete: Cascade)
+  createdBy     User?             @relation(fields: [createdById], references: [id])
+}
+
+model Checkout {
+  id                String             @id @default(cuid())
+  token             String             @unique
+  channelId         String
+  customerId        String?
+  email             String
+  currencyCode      String
+  status            CheckoutStatus     @default(OPEN)
+  shippingAddressId String?
+  billingAddressId  String?
+  shippingMethodId  String?
+  voucherCode       String?
+  subtotalAmount    Int                @default(0)
+  discountAmount    Int                @default(0)
+  shippingAmount    Int                @default(0)
+  taxAmount         Int                @default(0)
+  totalAmount       Int                @default(0)
+  metadata          String             @default("{}")
+  privateMetadata   String             @default("{}")
+  expiresAt         DateTime
+  completedAt       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  channel           Channel            @relation(fields: [channelId], references: [id])
+  customer          Customer?          @relation(fields: [customerId], references: [id])
+  shippingAddress   Address?           @relation("CheckoutShippingAddress", fields: [shippingAddressId], references: [id])
+  billingAddress    Address?           @relation("CheckoutBillingAddress", fields: [billingAddressId], references: [id])
+  shippingMethod    ShippingMethod?    @relation(fields: [shippingMethodId], references: [id])
+  lines             CheckoutLine[]
+  reservations      StockReservation[]
+  payments          Payment[]
+  order             Order?
+}
+
+model CheckoutLine {
+  id              String         @id @default(cuid())
+  checkoutId      String
+  variantId       String
+  quantity        Int
+  unitPriceAmount Int            @default(0)
+  lineTotalAmount Int            @default(0)
+  metadata        String         @default("{}")
+  checkout        Checkout       @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+  variant         ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@unique([checkoutId, variantId])
+}
+
+model Order {
+  id                      String             @id @default(cuid())
+  number                  String             @unique
+  checkoutId              String?            @unique
+  channelId               String
+  customerId              String?
+  email                   String
+  status                  OrderStatus        @default(UNFULFILLED)
+  paymentStatus           PaymentStatus      @default(PENDING)
+  currencyCode            String
+  shippingAddressSnapshot String?
+  billingAddressSnapshot  String?
+  shippingMethodName      String?
+  subtotalAmount          Int
+  discountAmount          Int                @default(0)
+  shippingAmount          Int                @default(0)
+  taxAmount               Int                @default(0)
+  totalAmount             Int
+  metadata                String             @default("{}")
+  privateMetadata         String             @default("{}")
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+  channel                 Channel            @relation(fields: [channelId], references: [id])
+  customer                Customer?          @relation(fields: [customerId], references: [id])
+  checkout                Checkout?          @relation(fields: [checkoutId], references: [id])
+  lines                   OrderLine[]
+  fulfillments            Fulfillment[]
+  refunds                 Refund[]
+  payments                Payment[]
+  stockReservations       StockReservation[]
+}
+
+model OrderLine {
+  id                String            @id @default(cuid())
+  orderId           String
+  productId         String?
+  variantId         String?
+  productName       String
+  variantName       String
+  sku               String
+  quantity          Int
+  quantityFulfilled Int               @default(0)
+  quantityRefunded  Int               @default(0)
+  unitPriceAmount   Int
+  lineTotalAmount   Int
+  metadata          String            @default("{}")
+  order             Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product           Product?          @relation(fields: [productId], references: [id])
+  variant           ProductVariant?   @relation(fields: [variantId], references: [id])
+  fulfillmentLines  FulfillmentLine[]
+
+  @@index([orderId])
+}
+
+model Fulfillment {
+  id              String            @id @default(cuid())
+  orderId         String
+  warehouseId     String
+  status          FulfillmentStatus @default(OPEN)
+  trackingNumber  String?
+  metadata        String            @default("{}")
+  privateMetadata String            @default("{}")
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  order           Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  warehouse       Warehouse         @relation(fields: [warehouseId], references: [id])
+  lines           FulfillmentLine[]
+}
+
+model FulfillmentLine {
+  id            String      @id @default(cuid())
+  fulfillmentId String
+  orderLineId   String
+  quantity      Int
+  fulfillment   Fulfillment @relation(fields: [fulfillmentId], references: [id], onDelete: Cascade)
+  orderLine     OrderLine   @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+}
+
+model Refund {
+  id              String       @id @default(cuid())
+  orderId         String
+  paymentId       String?
+  amount          Int
+  reason          String?
+  status          RefundStatus @default(PENDING)
+  metadata        String       @default("{}")
+  privateMetadata String       @default("{}")
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  order           Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  payment         Payment?     @relation(fields: [paymentId], references: [id])
+}
+
+model Payment {
+  id                String               @id @default(cuid())
+  checkoutId        String?
+  orderId           String?
+  gateway           String
+  status            PaymentStatus        @default(PENDING)
+  currencyCode      String
+  amountAuthorized  Int                  @default(0)
+  amountCaptured    Int                  @default(0)
+  externalReference String?
+  metadata          String               @default("{}")
+  privateMetadata   String               @default("{}")
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  checkout          Checkout?            @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+  order             Order?               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  transactions      PaymentTransaction[]
+  refunds           Refund[]
+}
+
+model PaymentTransaction {
+  id                String                 @id @default(cuid())
+  paymentId         String
+  kind              PaymentTransactionKind
+  amount            Int
+  status            PaymentStatus
+  idempotencyKey    String                 @unique
+  externalReference String?
+  payload           String                 @default("{}")
+  createdAt         DateTime               @default(now())
+  payment           Payment                @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+}
+
+model Promotion {
+  id              String            @id @default(cuid())
+  name            String
+  type            PromotionType
+  channelId       String
+  isActive        Boolean           @default(true)
+  startsAt        DateTime?
+  endsAt          DateTime?
+  rewardType      DiscountValueType
+  rewardValue     Int
+  rules           String            @default("{}")
+  metadata        String            @default("{}")
+  privateMetadata String            @default("{}")
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  channel         Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+}
+
+model Voucher {
+  id                String            @id @default(cuid())
+  code              String            @unique
+  channelId         String
+  rewardType        DiscountValueType
+  rewardValue       Int
+  minSubtotalAmount Int?
+  usageLimit        Int?
+  usedCount         Int               @default(0)
+  isActive          Boolean           @default(true)
+  startsAt          DateTime?
+  endsAt            DateTime?
+  metadata          String            @default("{}")
+  privateMetadata   String            @default("{}")
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  channel           Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+}
+
+model MediaAsset {
+  id              String  @id @default(cuid())
+  productId       String
+  url             String
+  alt             String?
+  sortOrder       Int     @default(0)
+  metadata        String  @default("{}")
+  privateMetadata String  @default("{}")
+  product         Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+}
+
+model Page {
+  id              String     @id @default(cuid())
+  title           String
+  slug            String     @unique
+  body            String
+  isPublished     Boolean    @default(false)
+  metadata        String     @default("{}")
+  privateMetadata String     @default("{}")
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  menuItems       MenuItem[]
+}
+
+model Menu {
+  id              String     @id @default(cuid())
+  name            String
+  slug            String     @unique
+  metadata        String     @default("{}")
+  privateMetadata String     @default("{}")
+  items           MenuItem[]
+}
+
+model MenuItem {
+  id              String     @id @default(cuid())
+  menuId          String
+  parentId        String?
+  pageId          String?
+  label           String
+  url             String?
+  sortOrder       Int        @default(0)
+  metadata        String     @default("{}")
+  privateMetadata String     @default("{}")
+  menu            Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  parent          MenuItem?  @relation("MenuTree", fields: [parentId], references: [id])
+  children        MenuItem[] @relation("MenuTree")
+  page            Page?      @relation(fields: [pageId], references: [id])
+}
+
+model App {
+  id              String     @id @default(cuid())
+  name            String
+  identifier      String     @unique
+  tokenHash       String     @unique
+  scopes          String     @default("[]")
+  channelScope    String     @default("[]")
+  isActive        Boolean    @default(true)
+  metadata        String     @default("{}")
+  privateMetadata String     @default("{}")
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  channelId       String?
+  channel         Channel?   @relation(fields: [channelId], references: [id])
+  webhooks        Webhook[]
+  auditLogs       AuditLog[] @relation("AppAuditLogs")
+}
+
+model Webhook {
+  id              String            @id @default(cuid())
+  appId           String
+  name            String
+  eventType       String
+  targetUrl       String
+  secret          String
+  isActive        Boolean           @default(true)
+  retryPolicy     String            @default("{\"maxAttempts\":5}")
+  metadata        String            @default("{}")
+  privateMetadata String            @default("{}")
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  app             App               @relation(fields: [appId], references: [id], onDelete: Cascade)
+  deliveries      WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id             String                @id @default(cuid())
+  webhookId      String
+  eventType      String
+  payload        String
+  signature      String
+  status         WebhookDeliveryStatus @default(PENDING)
+  attemptCount   Int                   @default(0)
+  responseStatus Int?
+  responseBody   String?
+  lastAttemptAt  DateTime?
+  nextRetryAt    DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  webhook        Webhook               @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+}
+
+model Translation {
+  id         String  @id @default(cuid())
+  entityType String
+  entityId   String
+  locale     String
+  field      String
+  value      String
+  isPrivate  Boolean @default(false)
+
+  @@unique([entityType, entityId, locale, field, isPrivate])
+}
+
+model MetadataEntry {
+  id         String  @id @default(cuid())
+  entityType String
+  entityId   String
+  namespace  String  @default("default")
+  key        String
+  value      String
+  isPrivate  Boolean @default(false)
+
+  @@unique([entityType, entityId, namespace, key, isPrivate])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  entityType  String
+  entityId    String
+  action      String
+  payload     String   @default("{}")
+  channelId   String?
+  actorUserId String?
+  actorAppId  String?
+  createdAt   DateTime @default(now())
+  actorUser   User?    @relation("UserAuditLogs", fields: [actorUserId], references: [id])
+  actorApp    App?     @relation("AppAuditLogs", fields: [actorAppId], references: [id])
+  channel     Channel? @relation(fields: [channelId], references: [id])
+
+  @@index([entityType, entityId])
+}
