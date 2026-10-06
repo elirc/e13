@@ -1,60 +1,77 @@
 # e13 commerce upskilling
 
-A bounded repair to a Next.js + Prisma commerce service: fulfillment input is
-validated before anything is written, the refund balance rule is corrected, and
-idempotency keys are bound to the request they belong to.
+e13 is a Next.js 16 + Prisma 7 (SQLite through `better-sqlite3`) commerce
+back office with a GraphQL Yoga API. This course follows one bounded repair to
+its order commands:
+
+- `createFulfillment` now validates request shape (non-empty list, unique line
+  ids, positive safe-integer quantities) **before** opening a transaction, and
+  refuses orders that are not `UNFULFILLED` / `PARTIALLY_FULFILLED`.
+- `refundOrder` compares the requested amount against the *current* captured
+  balance once, instead of double-counting historical refunds.
+- Idempotency keys are bound to payment, operation kind and amount, in both
+  `refundOrder` and `createPaymentTransaction`.
 
 ## Reading order
 
-1. [01-CODEBASE-MAP](01-CODEBASE-MAP.md) - which file owns what (20 min)
-2. [02-CONCEPTS](02-CONCEPTS.md) - command boundary, minor units, idempotency (30 min)
-3. [03-WORKED-CHANGE](03-WORKED-CHANGE.md) - the actual before/after code (40 min)
-4. [04-TESTING-AND-DEBUGGING](04-TESTING-AND-DEBUGGING.md) - the fixture, and a failure lab (40 min)
-5. [05-PRACTICE](05-PRACTICE.md) - exercises with a runnable skeleton (90 min)
-6. [06-SOLUTIONS-AND-REVIEW](06-SOLUTIONS-AND-REVIEW.md) - the answers, with code (30 min)
-7. [07-TRACE-LAB](07-TRACE-LAB.md) - one command, boundary by boundary (20 min)
+1. [01-CODEBASE-MAP](01-CODEBASE-MAP.md) - which file owns what, and how a request reaches `orders.ts` (25 min)
+2. [02-CONCEPTS](02-CONCEPTS.md) - command boundary, minor units, idempotency, RBAC, each in this repo's code (40 min)
+3. [03-WORKED-CHANGE](03-WORKED-CHANGE.md) - the real before/after diff (40 min)
+4. [04-TESTING-AND-DEBUGGING](04-TESTING-AND-DEBUGGING.md) - the fast harness loop, the Vitest fixture, a failure lab (45 min)
+5. [05-PRACTICE](05-PRACTICE.md) - ten exercises, easy to hard, each with a Check (2-3 h)
+6. [06-SOLUTIONS-AND-REVIEW](06-SOLUTIONS-AND-REVIEW.md) - solutions plus a senior review of what is still wrong (45 min)
+7. [07-TRACE-LAB](07-TRACE-LAB.md) - one GraphQL mutation, boundary by boundary (25 min)
 8. [VERIFICATION](VERIFICATION.md) - what was actually run, and what it proves (15 min)
 
-Total: about four and a half hours, plus a seven-minute test run each time you
-execute the suite.
+## Two ways to run things
+
+| Loop | Needs | Time | Covers |
+|---|---|---|---|
+| **Harness loop** - `node --test` files you copy from 04/05 | Node 22.13+ only; no `npm ci` | under 1 s | pre-transaction guards, RBAC, money helpers - the *real* source, loaded from `src/` |
+| **Integration loop** - `npx vitest run src/lib/commerce/commerce.test.ts` | `npm ci`, `npx prisma generate` | ~4 min (229 s recorded) | real commands against a throwaway SQLite database |
+
+Start every exercise in the harness loop when you can. Use the integration
+loop to prove that rows did or did not change.
 
 ## Prerequisites
 
-TypeScript, `async`/`await`, and enough SQL vocabulary to know what a
-transaction is. You do **not** need Prisma experience; the snippets are
-explained. You need Node 22.x and npm 10.x. No external database: the test
-fixture creates its own SQLite file under your temp directory.
+TypeScript, `async`/`await`, and enough SQL to know what a transaction is. No
+Prisma experience is assumed. Node 22.x (the recorded runs used 22.16.0) and
+npm 10.x. No external database: the Vitest fixture builds its own SQLite file
+under your temp directory.
 
 ## The code this course is about
 
-- [`src/lib/commerce/orders.ts`](../src/lib/commerce/orders.ts) - `createFulfillment`, `refundOrder`
-- [`src/lib/commerce/webhooks.ts`](../src/lib/commerce/webhooks.ts) - `createPaymentTransaction` (idempotency identity)
-- [`src/lib/commerce/commerce.test.ts`](../src/lib/commerce/commerce.test.ts) - the 11 production-flow tests
+- [`src/lib/commerce/orders.ts`](../src/lib/commerce/orders.ts) - `completeCheckout`, `createFulfillment`, `cancelOrder`, `refundOrder`, `listOrders`
+- [`src/lib/commerce/webhooks.ts`](../src/lib/commerce/webhooks.ts) - `createPaymentTransaction`, webhook enqueue/delivery
+- [`src/lib/rbac.ts`](../src/lib/rbac.ts) - `hasPermission` / `assertPermission`
+- [`src/lib/commerce/commerce.test.ts`](../src/lib/commerce/commerce.test.ts) - the 11 integration tests
 - [`prisma/schema.prisma`](../prisma/schema.prisma) and [`prisma/seed.ts`](../prisma/seed.ts) - the data
-- [`original/`](original/) - byte-exact copies of the same files **before** the change
+- [`original/`](original/) - byte-exact copies of `orders.ts`, `webhooks.ts` and `commerce.test.ts` **before** the change
 
 `original/` is a reference copy, not runnable project code. `vitest.config.ts`
-excludes `**/astraupskill/**` so Vitest cannot collect the archived test file
-that lives there; without that exclude, `npm test` would run the old fixture
-and reseed your development `dev.db`.
+excludes `**/astraupskill/**` and `tsconfig.json` excludes
+`astraupskill/original`, so neither Vitest nor `tsc` picks it up (see 04 for
+why that matters).
 
 ## Glossary
 
 | Term | Meaning here |
 |---|---|
-| **Command** | One public function that changes state (`createFulfillment`, `refundOrder`). Its boundary is where validation belongs. |
-| **Minor units** | Money as whole integers of the smallest currency unit - 100 means $1.00. No floats, so no rounding drift. |
-| **Captured amount** | `payment.amountCaptured`: money actually taken. Each refund decrements it, so it *is* the remaining refundable balance. |
-| **Idempotency key** | A caller-supplied string identifying one attempt, so a retry returns the first result instead of charging twice. |
-| **Identity binding** | Storing the key *with* its payment, kind and amount, so the same key cannot be reused for a different operation. |
-| **Replay** | A retry that matches an existing key and identity: return the stored receipt, write nothing. |
+| **Command** | One exported function that changes state (`createFulfillment`, `refundOrder`). Its first lines are the boundary where validation belongs. |
+| **Minor units** | Money as whole integers of the smallest currency unit - 100 means $1.00. |
+| **Captured amount** | `Payment.amountCaptured`. Each refund decrements it (`orders.ts:606-615`), so it *is* the remaining refundable balance. |
+| **Idempotency key** | A caller-supplied string identifying one attempt, so a retry returns the first result instead of acting twice. Stored on `PaymentTransaction.idempotencyKey` (`@unique`). |
+| **Identity binding** | Comparing the stored transaction's payment, kind and amount with the new request before treating a key match as a replay. |
+| **Replay** | A retry whose key and identity match: return the stored result, write nothing. |
 | **TOCTOU** | Time-of-check to time-of-use: you check a row, then act on it, and something changed in between. |
-| **Reservation** | Stock held for an order line in one warehouse; fulfillment consumes it. |
-| **Baseline restore** | The fixture copies a seeded SQLite file back into place between tests, so each test starts from identical data. |
+| **Reservation** | A `StockReservation` row holding stock for a checkout, then for an order; fulfillment consumes it. |
+| **Baseline restore** | The fixture copies a seeded SQLite file back into place before each test. |
 
 ## What this change does not claim
 
-No live payment provider, no browser, no HTTP server, no crash-consistency
+No live payment provider, no browser, no HTTP server run, no crash-consistency
 proof, and no cross-process idempotency guarantee for two simultaneous
-first-uses of the same key. Those limits are stated again, with reasons, in
+first-uses of the same key. The admin order forms are also still broken (they
+call the commands without an actor - see 06). Details are in
 [VERIFICATION](VERIFICATION.md).

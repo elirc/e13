@@ -1,172 +1,180 @@
 # Worked change
 
-Consider a fulfillment input containing `{ orderLineId: "line-1", quantity: 2 }` twice. The old loop could validate both occurrences against one original reservation. The repaired boundary checks that the list is nonempty, quantities are finite positive safe integers, and line identifiers are unique before entering the transaction. It then verifies that the order is fulfillable and each line belongs to the requested order and warehouse. A rejected request therefore leaves stock, reservations, status, audit entries, and webhook intents unchanged. For refunds, seed a captured amount of 100 minor units. The first command refunds 40 and leaves 60. The second command refunds 60 and leaves zero. A retry of the second idempotency key is checked against the existing transaction before the zero balance guard and returns the persisted receipt without another provider call or write. Reusing that key with amount 40, another payment, or another operation kind is rejected because the key is bound to request identity. The implementation keeps exact integer arithmetic, the current domain errors, Prisma transaction client, and injected fake fetch seam. This is a bounded repair rather than a new financial ledger. Reviewers can inspect the actual service function, run the focused test, and compare independent serialized database snapshots to see that the behavior belongs to production code.
+Everything below comes from `diff astraupskill/original/src/lib/commerce/orders.ts src/lib/commerce/orders.ts`
+(and the same for `webhooks.ts`). Run that diff yourself first; it is about 40
+changed lines and this chapter explains each hunk.
 
-Before the repair, repeated `orderLineId` values could pass per-line checks and reach mutation. The repaired command first checks that the input is nonempty, every quantity is a finite positive safe integer, and identifiers are unique. Those checks run **outside** `prisma.$transaction`. The order state guard, the line-ownership check and the warehouse allocation check run **inside** it, because each of them needs a database read. The next section shows exactly where the boundary falls.
+## Hunk 1: fulfillment shape guards move in front of the transaction
 
-For refunds, the command validates a nonblank key and positive safe amount, looks up a matching prior transaction before rejecting a depleted balance, and compares the requested amount with the current remaining balance once. A matching replay returns the stored receipt without new payment, save, audit, or event work. A mismatched payment, kind, or amount is rejected. These changes preserve the existing transaction client and domain errors.
-
-## The guards that run before the transaction
-
-This is the pre-transaction half of the repaired command, from `src/lib/commerce/orders.ts:261-277`. Uniqueness and quantity are decided here, which is why a duplicated `orderLineId` never opens a write transaction.
+**Before**, the only quantity check lived inside the transaction, per line:
 
 ```ts
-export async function createFulfillment(orderId: string, warehouseId: string, lines: FulfillmentLineInput[], actor?: Actor | null) {
-  if (!Array.isArray(lines) || lines.length === 0) {
-    throw new AppError("At least one fulfillment line is required.", "INVALID_INPUT", 400);
-  }
-
-  const seenLineIds = new Set<string>();
-  for (const line of lines) {
-    if (!line || typeof line.orderLineId !== "string" || line.orderLineId.trim().length === 0 || seenLineIds.has(line.orderLineId)) {
-      throw new AppError("Fulfillment lines must contain unique order line IDs.", "INVALID_INPUT", 400);
-    }
-    if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0) {
-      throw new AppError("Fulfillment quantity must be a positive safe integer.", "INVALID_INPUT", 400);
-    }
-    seenLineIds.add(line.orderLineId);
-  }
-
-  return prisma.$transaction(async (tx) => {
+// original/src/lib/commerce/orders.ts:289-292
+const remaining = orderLine.quantity - orderLine.quantityFulfilled;
+if (lineInput.quantity <= 0 || lineInput.quantity > remaining) {
+  throw new AppError("Invalid fulfillment quantity.", "INVALID_INPUT", 400);
+}
 ```
 
-## Which checks run outside the transaction, and which run inside
+Three inputs slipped through that guard:
 
-This is the part of the chapter to read with `src/lib/commerce/orders.ts` open.
-`createFulfillment` has two phases, and the dividing line is literally the
-`prisma.$transaction(` call at `orders.ts:277`.
+- `quantity: NaN` - both `NaN <= 0` and `NaN > remaining` are `false`.
+- `quantity: 1.5` - a fraction headed for an `Int` column.
+- The same `orderLineId` twice. Each occurrence was checked against the same
+  *original* `remaining` and the same reservation list, so two lines of 1 on an
+  order line of 2 both passed - and the write loop then consumed one
+  reservation twice using stale in-memory quantities.
 
-**Phase 1 - outside the transaction.** Everything here is a decision about the
-*request*, decidable with no database read:
+**After** (`orders.ts:262-275`), before any database work:
 
-~~~ts
-export async function createFulfillment(orderId: string, warehouseId: string, lines: FulfillmentLineInput[], actor?: Actor | null) {
-  if (!Array.isArray(lines) || lines.length === 0) {
-    throw new AppError("At least one fulfillment line is required.", "INVALID_INPUT", 400);
+```ts
+if (!Array.isArray(lines) || lines.length === 0) {
+  throw new AppError("At least one fulfillment line is required.", "INVALID_INPUT", 400);
+}
+
+const seenLineIds = new Set<string>();
+for (const line of lines) {
+  if (!line || typeof line.orderLineId !== "string" || line.orderLineId.trim().length === 0 || seenLineIds.has(line.orderLineId)) {
+    throw new AppError("Fulfillment lines must contain unique order line IDs.", "INVALID_INPUT", 400);
   }
-
-  const seenLineIds = new Set<string>();
-  for (const line of lines) {
-    if (!line || typeof line.orderLineId !== "string" || line.orderLineId.trim().length === 0 || seenLineIds.has(line.orderLineId)) {
-      throw new AppError("Fulfillment lines must contain unique order line IDs.", "INVALID_INPUT", 400);
-    }
-    if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0) {
-      throw new AppError("Fulfillment quantity must be a positive safe integer.", "INVALID_INPUT", 400);
-    }
-    seenLineIds.add(line.orderLineId);
+  if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0) {
+    throw new AppError("Fulfillment quantity must be a positive safe integer.", "INVALID_INPUT", 400);
   }
-~~~
+  seenLineIds.add(line.orderLineId);
+}
+```
 
-Shape, non-blank identifiers, uniqueness, and positive safe-integer
-quantities. A request failing any of these never opens a transaction, so it
-cannot have written anything - that is the guarantee the course means by
-"validate before you mutate".
+`Number.isSafeInteger` rejects `NaN`, `Infinity`, fractions and anything above
+2^53 - 1 in one call. The in-transaction check shrank to
+`if (lineInput.quantity > remaining)` (`orders.ts:309`) because the sign is now
+guaranteed.
 
-**Phase 2 - inside the transaction.** Everything here needs rows:
+Note what the guard compares: `seenLineIds.has(line.orderLineId)` uses the raw
+string, while blankness uses `.trim()`. `"line-1"` and `" line-1"` are two
+distinct ids to this guard; the second simply fails the in-transaction lookup
+with `NOT_FOUND`. That is acceptable - nothing is written - but know why.
 
-~~~ts
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({ where: { id: orderId }, include: { lines: true, stockReservations: { include: { stock: true } } } });
-    if (!order) throw new AppError("Order not found.", "NOT_FOUND", 404);
+## Hunk 2: fulfillment refuses finished orders
 
-    assertPermission(actor, "manage_orders", order.channelId);
+```ts
+// orders.ts:296-298 (new)
+if (order.status !== OrderStatus.UNFULFILLED && order.status !== OrderStatus.PARTIALLY_FULFILLED) {
+  throw new AppError("Order cannot be fulfilled in its current state.", "INVALID_INPUT", 409);
+}
+```
 
-    if (order.status !== OrderStatus.UNFULFILLED && order.status !== OrderStatus.PARTIALLY_FULFILLED) {
-      throw new AppError("Order cannot be fulfilled in its current state.", "INVALID_INPUT", 409);
-    }
+Before this, `order.status` was never read. An order marked `CANCELED`
+without releasing its reservations - exactly what the test does at
+`commerce.test.ts:304` - could still be fulfilled. Through `cancelOrder` the
+reservations are deleted, so the old code failed with `INSUFFICIENT_STOCK`:
+the right outcome for the wrong reason. This guard
+needs the order row, so it is correctly **inside** the transaction, after
+`assertPermission` (`orders.ts:294`).
 
-    const orderLineMap = new Map(order.lines.map((line) => [line.id, line]));
-    for (const lineInput of lines) {
-      const orderLine = orderLineMap.get(lineInput.orderLineId);
-      if (!orderLine) throw new AppError("Order line not found.", "NOT_FOUND", 404);
-      ...
-      if (allocated < lineInput.quantity) {
-        throw new AppError("Not enough allocated stock in the selected warehouse.", "INSUFFICIENT_STOCK", 409);
-      }
-    }
-~~~
+What was *not* added: the warehouse allocation check
+(`"Not enough allocated stock in the selected warehouse."`, `orders.ts:318-320`)
+and the line-ownership lookup (`orders.ts:303-306`) were already in the
+original. The change put tests on them; it did not invent them.
 
-Order lookup, permission, the state guard, line ownership and the warehouse
-allocation check are all **inside** the transaction callback. That is correct,
-and the reason is worth stating: each one reads a row, and a read that decides
-a write must see the same snapshot the write will use. Doing them outside
-would introduce a TOCTOU window - the order could be cancelled between the
-check and the write.
+## Hunk 3: refund input checked before the transaction
 
-So the rule is not "validate everything before the transaction". It is:
-
-> Checks that need no database read go outside. Checks that read rows go
-> inside, on the transaction client, so the decision and the write see the
-> same data.
-
-## What was already there
-
-The warehouse allocation check (`"Not enough allocated stock in the selected
-warehouse."`) is **pre-existing behavior**, retained and now covered by a
-test. It is present in `original/src/lib/commerce/orders.ts` unchanged. The
-delivery summary's phrase "reject ... wrong order or warehouse allocations"
-overstates this: what the change added is the order-state guard and the Phase 1
-shape checks. Diff `original/src/lib/commerce/orders.ts` against
-`src/lib/commerce/orders.ts` and you can see exactly which lines are new.
-
-## The refund balance rule, before and after
-
-This is the subtlest fix in the project. Before:
-
-~~~ts
-// original/src/lib/commerce/orders.ts - the guard double-counted
-const refundedAmount = order.refunds.reduce((sum, refund) => sum + refund.amount, 0);
-if (refundedAmount + amount > payment.amountCaptured) {
+```ts
+// orders.ts:529-534 (new)
+if (!Number.isSafeInteger(amount) || amount <= 0) {
   throw new AppError("Refund amount is invalid.", "INVALID_REFUND", 400);
 }
-~~~
+if (typeof idempotencyKey !== "string" || idempotencyKey.trim().length === 0) {
+  throw new AppError("Refund idempotency key is required.", "INVALID_REFUND", 400);
+}
+```
 
-`payment.amountCaptured` is already decremented on every refund. Adding the
-historical refunds on top of an already-reduced balance counts the same money
-twice, so a legitimate second partial refund is rejected. After:
+## Hunk 4: the refund balance rule
 
-~~~ts
-if (payment.amountCaptured <= 0 || amount > payment.amountCaptured) {
+**Before:**
+
+```ts
+// original/src/lib/commerce/orders.ts:525-533
+const payment = order.payments[0];
+if (!payment || payment.amountCaptured <= 0) {
+  throw new AppError("Order does not have a captured payment to refund.", "INVALID_REFUND", 409);
+}
+
+const refundedAmount = order.refunds.reduce((sum, refund) => (refund.status === RefundStatus.SUCCEEDED ? sum + refund.amount : sum), 0);
+if (amount <= 0 || refundedAmount + amount > payment.amountCaptured) {
   throw new AppError("Refund amount is invalid.", "INVALID_REFUND", 400);
 }
-~~~
+```
 
-One comparison against the current balance. The ledger 100 -> refund 40 ->
-60 -> refund 60 -> 0 is what the test
-`"uses the remaining captured balance for sequential refunds"` pins.
+Walk the ledger. Captured 100. Refund 40: `0 + 40 > 100` is false, allowed;
+`amountCaptured` becomes 60. Refund 60: `40 + 60 > 60` is **true**, rejected -
+even though 60 is exactly what is left. The first refund always passes, which
+is why a single-refund test never caught this.
 
-## Identity binding for idempotency keys
+**After** (`orders.ts:551-572`), the depleted-balance test moved below the
+replay lookup and the history sum is gone:
 
-A key alone is not an identity. The key plus what it was used for is:
+```ts
+const payment = order.payments[0];
+if (!payment) {
+  throw new AppError("Order does not have a captured payment to refund.", "INVALID_REFUND", 409);
+}
 
-~~~ts
 const existingTransaction = await tx.paymentTransaction.findUnique({ where: { idempotencyKey } });
 if (existingTransaction) {
-  if (existingTransaction.paymentId !== payment.id
-      || existingTransaction.kind !== PaymentTransactionKind.REFUND
-      || existingTransaction.amount !== amount) {
+  if (existingTransaction.paymentId !== payment.id || existingTransaction.kind !== PaymentTransactionKind.REFUND || existingTransaction.amount !== amount) {
     throw new AppError("Idempotency key is bound to a different payment transaction.", "IDEMPOTENCY_CONFLICT", 409);
   }
   return tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { refunds: true, payments: true } });
 }
-~~~
 
-Note the ordering: the replay lookup happens **before** the depleted-balance
-check. That order matters. After a full refund the balance is zero, so a
-legitimate retry of the successful call would be rejected as "invalid amount"
-if the balance check came first - the retry would look like a failure to a
-caller who had actually succeeded.
+if (payment.amountCaptured <= 0 || amount > payment.amountCaptured) {
+  throw new AppError("Refund amount is invalid.", "INVALID_REFUND", 400);
+}
+```
 
-`src/lib/commerce/webhooks.ts:68-82` applies the same binding inside
-`createPaymentTransaction`, so authorization and capture keys get the same
-protection.
+(The real file spreads the `include` over several lines; it is condensed here.)
 
-## Three variations to try
+## Hunk 5: identity binding in `createPaymentTransaction`
 
-1. Call `createFulfillment` with `[{orderLineId: "line-1", quantity: 1}, {orderLineId: "line-1", quantity: 1}]`.
-   Expected: rejects with `INVALID_INPUT` 400 before the transaction; every row identical afterwards.
-2. Refund 40, then 61, on a payment captured at 100 after the first refund.
-   Expected: the second rejects with `INVALID_REFUND` 400, because 61 > the current balance of 60 - not because of any historical sum.
-3. Refund 60 with key `k2`, then call again with key `k2` and amount 40.
-   Expected: `IDEMPOTENCY_CONFLICT` 409. Then call again with `k2` and amount 60.
-   Expected: the stored receipt, no new transaction row, and no change to any counter.
+**Before** (`original/src/lib/commerce/webhooks.ts:74-79`), any key match was
+a replay:
+
+```ts
+if (existing) {
+  return {
+    transaction: existing,
+    created: false,
+  };
+}
+```
+
+So `createDummyPayment(checkoutB, "bound-key")` after
+`createDummyPayment(checkoutA, "bound-key")` returned checkout A's
+authorization as if B had been authorized - a synthetic success. **After**
+(`webhooks.ts:74-82`) the same three-field comparison as in `refundOrder` runs
+first and throws `IDEMPOTENCY_CONFLICT` (409). The test
+`"binds payment idempotency keys to payment and amount"` (`commerce.test.ts:354-359`) pins it.
+
+## Why the replay check must come before the balance check
+
+Before the change, retrying the refund that emptied the payment hit
+`payment.amountCaptured <= 0` and returned **409 "does not have a captured
+payment"** - a caller who had succeeded was told they failed. After the change
+the retry finds its own transaction first and returns the order. The
+ordering is the whole fix; Exercise 9 in 05 asks you to swap it back and
+watch.
+
+## Three variations to reason through
+
+Predict first, then confirm with the harness or tests in 04/05. All of them
+need an actor with `manage_orders` (the tests use `getAdminActor()`), or the
+in-transaction cases fail with `FORBIDDEN` before reaching the guard you meant
+to test.
+
+1. `createFulfillment(order.id, warehouse.id, [{orderLineId: id, quantity: 1}, {orderLineId: id, quantity: 1}], actor)`
+   -> `INVALID_INPUT` 400 from Phase 1. No transaction opened.
+2. Captured set to 100, refund 40 (`k1`), then refund 61 (`k2`) -> `INVALID_REFUND` 400,
+   because 61 > the current balance 60.
+3. Refund 60 with `k2` after `k1`=40, then `k2` with 40 -> `IDEMPOTENCY_CONFLICT` 409;
+   then `k2` with 60 again -> the order is returned, and `Refund` /
+   `PaymentTransaction` row counts are unchanged.

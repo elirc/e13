@@ -1,82 +1,82 @@
 # Verification
 
-## What was actually run
+## What was run, and when
 
-The delivered suite is **11 tests in one file**, `src/lib/commerce/commerce.test.ts`.
+**2026-09-17 (recorded, not re-run since).** Full Vitest suite, Node 22.16.0,
+plain `npm test`: `Test Files 1 passed (1) / Tests 11 passed (11)` in 229 s.
+The original delivery recorded 421 s for the same suite. Lint, `tsc --noEmit`
+and `next build` results are recorded under the external run ids
+`e13_lint_final3`, `e13_typecheck_final2` and `e13_build_final1`; those logs
+are not stored in this repository.
 
-An earlier record (`e13_tests_verified_20260913`) reads "2 test files and 17/17
-tests passed". That number is not the production suite: the second file was
-`astraupskill/original/src/lib/commerce/commerce.test.ts`, the byte-identical
-**pre-change** copy shipped for diffing, which Vitest's default `include` was
-collecting. `vitest.config.ts` now sets
-`exclude: ["**/node_modules/**", "**/dist/**", "**/astraupskill/**"]`, so the
-archived copy can no longer run, and `tsconfig.json` now sets
-`"exclude": ["node_modules", "astraupskill/original"]`, because `tsc --noEmit`
-was compiling the same archived copy and failing on it (TS2558, twice). Read the headline as 11, and treat 17 as a
-historical artifact of that collection bug. Lint, TypeScript `--noEmit` and
-Next production build records are `e13_lint_final3`, `e13_typecheck_final2`
-and `e13_build_final1`.
+**2026-10-06 (documentation refresh).** `node_modules` was not installed and
+the Vitest suite was **not** re-run. What was run, from the repo root with
+Node 22.16.0:
 
-That archived copy mattered for more than arithmetic: it calls
-`execSync("npm run db:push")` and `db:seed` against the project's own
-`DATABASE_URL` (`.env`: `file:./dev.db`). Before the exclude, a plain
-`npm test` would push schema to and reseed your development database - the
-exact hazard `05-PRACTICE.md` warns about.
+- `command-guards.test.mjs` from 04 plus the Exercise 2 test from 06:
+  `# tests 10`, `# pass 10`, `# fail 0`.
+- The same harness against a scratch copy of `orders.ts` with
+  `|| seenLineIds.has(line.orderLineId)` removed: exactly
+  `not ok 3 - fulfillment rejects duplicate line id before any database work`.
+- The RBAC harness (Exercise 4 / 06): `# pass 5`.
+- The money harness (Exercise 3 / 06): `# pass 3`.
 
-## Requirements
+The integration exercises (6-9) and the trace tables in 07 were checked by
+reading the code they depend on, line by line, not by execution. Treat them as
+reviewed, not as run.
 
-- **Node 22.x** and **npm 10.x** (the recorded runs used Node 22.16.0).
-- `npm ci` (not `npm install`) so the lockfile decides versions.
-- `npx prisma generate` after install, before the first test run - the Prisma
-  client is generated code and the suite imports it.
-- No `DATABASE_URL` override in your shell. The fixture sets its own absolute
-  temporary path; an inherited value can defeat it.
+## The test count is 11, not 17
+
+An earlier record (`e13_tests_verified_20260913`) reads "2 test files and
+17/17 tests passed". The second file was
+`astraupskill/original/src/lib/commerce/commerce.test.ts` (6 tests), the
+pre-change copy kept for diffing, which Vitest's default include collected.
+`vitest.config.ts:16` now excludes `**/astraupskill/**`, and
+`tsconfig.json` excludes `astraupskill/original` because `tsc --noEmit` was
+type-checking the same copy and failing on it (TS2558, twice).
+
+That copy mattered beyond arithmetic: its `resetDatabase` runs `db:push` and
+`db:seed` without a temporary URL, so before the exclude a plain `npm test`
+would rebuild and reseed your development database (`.env`'s `DATABASE_URL`,
+or the `file:./dev.db` fallback in `src/lib/env.ts:3`).
 
 ## Repeat it
 
-```powershell
-# Windows PowerShell, from the e13 project root
-npm ci
-npx prisma generate
-npm test -- --run src/lib/commerce/commerce.test.ts --reporter=dot
-npm run typecheck
-npm run lint
-```
-
 ```bash
-# macOS / Linux
+# from the e13 project root (PowerShell or bash - the commands are the same)
 npm ci
 npx prisma generate
-npm test -- --run src/lib/commerce/commerce.test.ts --reporter=dot
-npm run typecheck
+npx vitest run src/lib/commerce/commerce.test.ts
+npx tsc --noEmit
 npm run lint
 ```
 
-**The suite takes minutes, not seconds.** The delivery recorded 421 s; a re-run
-on 2026-09-17 (Node 22.16.0, plain `npm test`) took 229 s and reported
-`Test Files 1 passed (1) / Tests 11 passed (11)`. It is not hung: every test
-disconnects Prisma and copies a seeded SQLite baseline back into place, and
-that file copy dominates the runtime. If you want a faster
-edit loop while writing a new test, use `-t "part of the test name"` to run one
-case.
+`package.json` has no `typecheck` script; call `tsc` through `npx`. Do not set
+`DATABASE_URL` in your shell before the suite - the fixture sets its own
+absolute temporary path, and it refuses to reset any other URL
+(`commerce.test.ts:39-41`).
+
+**The suite takes minutes.** Each test disconnects Prisma and copies a seeded
+SQLite file back into place. For an edit loop use `-t "part of a test name"`
+or, for pre-transaction logic, the harnesses in 04.
 
 ## What the evidence proves, and what it does not
 
-It proves real fulfillment, refund, checkout and webhook flows against real
-SQLite persistence, with a fake `fetch` only at the payment-provider seam, and
-that rejected commands leave rows unchanged.
+It proves: the fulfillment, refund, checkout and webhook commands behave as
+asserted against real SQLite persistence, with a fake `fetch` only at the
+webhook-delivery seam; rejected commands leave the snapshotted rows unchanged;
+and (harnesses) the current pre-transaction guards reject the listed inputs.
 
-It does not prove: a live payment provider, browser or HTTP-server behavior,
-crash consistency, behavior against a generated production database, or
-cross-process uniqueness when two processes use the same idempotency key for
-the first time simultaneously. GraphQL `listOrders` still has global permission
-behavior with no separately repaired channel filter, and checkout oversell
-concurrency is out of scope.
+It does not prove: a live payment provider; browser or HTTP-server behavior
+(including the admin forms, which are broken - see 06, review item 1); crash
+consistency; cross-process uniqueness when two processes use one idempotency
+key for the first time; channel-scoped order listing (`listOrders` has none);
+or checkout oversell under concurrency.
 
-## Known shape difference
+## Correction to an earlier note (2026-10-06)
 
-On a valid replay, `refundOrder` returns
-`tx.order.findUniqueOrThrow({ include: { refunds: true, payments: true } })`,
-while the normal path returns a result assembled further down the function. No
-test asserts that the two shapes match. If you consume this API, read both
-return statements before assuming one shape.
+A previous version of this page said that a replayed `refundOrder` returns a
+different shape from a normal refund. That is not true of the current code:
+the replay return (`orders.ts:561-567`), the `!recorded.created` return
+(`orders.ts:587-593`) and the normal return (`orders.ts:651-657`) are the same
+`tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { refunds: true, payments: true } })`.
